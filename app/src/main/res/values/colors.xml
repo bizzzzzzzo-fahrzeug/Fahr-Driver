@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#12151A</color>
+    <color name="taxi_yellow">#F7C600</color>
+    <color name="asphalt_dark">#111318</color>
+    <color name="signal_green">#16A34A</color>
+</resources>

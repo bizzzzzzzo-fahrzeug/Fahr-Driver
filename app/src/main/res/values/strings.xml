@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Fahr Driver</string>
+    <string name="cd_fahr_logo">Fahr</string>
+    <string name="cd_number_plate">Number plate %1$s</string>
+</resources>

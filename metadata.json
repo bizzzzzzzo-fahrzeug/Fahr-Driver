@@ -1,0 +1,6 @@
+{
+  "name": "Fahr Driver",
+  "description": "Companion driver dispatch app for Fahr ride-hailing in Germany with live Mapbox routing, verification gate, in-ride chat, earnings, and NRW tariffs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
