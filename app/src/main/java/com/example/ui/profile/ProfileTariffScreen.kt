@@ -25,16 +25,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.FlightTakeoff
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NightlightRound
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,10 +96,12 @@ fun ProfileTariffScreen(
         ordnungsnummer: String,
     ) -> Unit,
     onSignOut: () -> Unit,
+    onRequestAccountDeletion: () -> Unit,
 ) {
     val extras = LocalFahrExtras.current
     val enabledKinds = remember(features) { features.enabledVehicleKinds() }
     val tariff = remember(features.cityId) { TariffCatalog.forCity(features.cityId) }
+    val isApproved = profile.driverApproved
 
     var fullName by remember(profile.uid) { mutableStateOf(profile.fullName) }
     var phone by remember(profile.uid) { mutableStateOf(profile.phone) }
@@ -104,6 +110,8 @@ fun ProfileTariffScreen(
     var vehicleKind by remember(profile.uid) { mutableStateOf(profile.vehicleKind) }
     var homeBase by remember(profile.uid) { mutableStateOf(profile.homeBase) }
     var ordnungsnummer by remember(profile.uid) { mutableStateOf(profile.ordnungsnummer) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var deleteConfirmText by remember { mutableStateOf("") }
 
     LaunchedEffect(profile.updatedAt) {
         if (fullName.isBlank()) fullName = profile.fullName
@@ -269,33 +277,72 @@ fun ProfileTariffScreen(
                             .testTag("profile_phone_input"),
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(strings.fieldVehicleKind, style = MaterialTheme.typography.titleSmall)
-                        Row(
+                    if (isApproved) {
+                        Surface(
+                            shape = RoundedCornerShape(FahrRadius.control),
+                            color = extras.secondaryContainer,
+                            border = extras.depthBorder,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .testTag("profile_approved_locked_notice"),
                         ) {
-                            enabledKinds.forEach { kind ->
-                                val label = when (kind) {
-                                    VehicleKind.TAXI -> strings.vehicleTaxi
-                                    VehicleKind.FAHR -> strings.vehicleFahr
-                                    VehicleKind.GREEN -> strings.vehicleGreen
-                                    VehicleKind.XL -> strings.vehicleXl
-                                }
-                                FilterChip(
-                                    selected = vehicleKind == kind.wireValue,
-                                    onClick = { vehicleKind = kind.wireValue },
-                                    label = { Text(label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = extras.signFill,
-                                        selectedLabelColor = extras.signInk,
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("profile_tier_${kind.wireValue}"),
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(16.dp),
                                 )
+                                Text(
+                                    text = strings.approvedFieldsLockedNote,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(strings.fieldVehicleKind, style = MaterialTheme.typography.titleSmall)
+                        val tierChoices = if (isApproved) listOf(profile.vehicleKindEnum) else enabledKinds
+                        if (tierChoices.isEmpty()) {
+                            Text(
+                                text = strings.tierDisabledFallback,
+                                style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                tierChoices.forEach { kind ->
+                                    val label = when (kind) {
+                                        VehicleKind.TAXI -> strings.vehicleTaxi
+                                        VehicleKind.FAHR -> strings.vehicleFahr
+                                        VehicleKind.GREEN -> strings.vehicleGreen
+                                        VehicleKind.XL -> strings.vehicleXl
+                                    }
+                                    FilterChip(
+                                        selected = vehicleKind == kind.wireValue,
+                                        onClick = { if (!isApproved) vehicleKind = kind.wireValue },
+                                        enabled = !isApproved,
+                                        label = { Text(label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = extras.signFill,
+                                            selectedLabelColor = extras.signInk,
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_tier_${kind.wireValue}"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -305,6 +352,7 @@ fun ProfileTariffScreen(
                         onValueChange = { car = it },
                         label = { Text(strings.fieldCar) },
                         leadingIcon = { Icon(Icons.Outlined.DirectionsCar, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -319,6 +367,7 @@ fun ProfileTariffScreen(
                             value = plate,
                             onValueChange = { plate = it.uppercase() },
                             label = { Text(strings.fieldPlate) },
+                            enabled = !isApproved,
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1.2f)
@@ -329,6 +378,7 @@ fun ProfileTariffScreen(
                             onValueChange = { ordnungsnummer = it },
                             label = { Text(strings.fieldOrdnungsnummer) },
                             leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
+                            enabled = !isApproved,
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
@@ -382,8 +432,7 @@ fun ProfileTariffScreen(
             OutlinedButton(
                 onClick = onSignOut,
                 shape = RoundedCornerShape(FahrRadius.control),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                border = extras.depthBorder,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
@@ -394,8 +443,122 @@ fun ProfileTariffScreen(
                 Text(strings.signOut, style = MaterialTheme.typography.labelLarge)
             }
 
+            // Two-stage Account Deletion card
+            Surface(
+                shape = RoundedCornerShape(FahrRadius.card),
+                color = extras.cardContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(FahrSpace.inset),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = strings.deleteAccountTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                    Text(
+                        text = strings.deleteAccountBody,
+                        style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            deleteConfirmText = ""
+                            showDeleteDialog = true
+                        },
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(FahrRadius.control),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("delete_account_button"),
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.deleteAccountButton, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+
             Spacer(Modifier.height(20.dp))
         }
+    }
+
+    if (showDeleteDialog) {
+        val matchesKeyword = deleteConfirmText.trim() == strings.deleteConfirmKeyword
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            containerColor = extras.cardContainer,
+            title = {
+                Text(
+                    text = strings.deleteConfirmTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = strings.deleteConfirmBody,
+                        style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                    )
+                    OutlinedTextField(
+                        value = deleteConfirmText,
+                        onValueChange = { deleteConfirmText = it },
+                        label = { Text(strings.deleteConfirmHint) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("delete_confirm_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteDialog = false
+                        deleteConfirmText = ""
+                        onRequestAccountDeletion()
+                    },
+                    enabled = matchesKeyword && !isSaving,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_account_button"),
+                ) {
+                    Text(strings.deleteConfirmAction)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteDialog = false
+                        deleteConfirmText = ""
+                    },
+                    modifier = Modifier.testTag("cancel_delete_account_button"),
+                ) {
+                    Text(strings.cancelLabel)
+                }
+            },
+        )
     }
 }
 

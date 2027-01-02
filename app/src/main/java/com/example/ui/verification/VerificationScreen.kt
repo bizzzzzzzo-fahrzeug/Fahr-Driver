@@ -90,6 +90,7 @@ fun VerificationScreen(
 ) {
     val extras = LocalFahrExtras.current
     val enabledKinds = remember(features) { features.enabledVehicleKinds() }
+    val isApproved = profile.driverApproved
 
     var fullName by remember(profile.uid) { mutableStateOf(profile.fullName) }
     var phone by remember(profile.uid) { mutableStateOf(profile.phone) }
@@ -97,7 +98,13 @@ fun VerificationScreen(
     var plate by remember(profile.uid) { mutableStateOf(profile.plate) }
     var vehicleKind by remember(profile.uid, enabledKinds) {
         val initial = profile.vehicleKindEnum
-        mutableStateOf(if (enabledKinds.contains(initial)) initial.wireValue else enabledKinds.first().wireValue)
+        mutableStateOf(
+            when {
+                isApproved -> initial.wireValue
+                enabledKinds.contains(initial) -> initial.wireValue
+                else -> profile.vehicleKind.ifBlank { VehicleKind.TAXI.wireValue }
+            }
+        )
     }
     var homeBase by remember(profile.uid) { mutableStateOf(profile.homeBase) }
     var pScheinNumber by remember(profile.uid) { mutableStateOf(profile.pScheinNumber) }
@@ -176,7 +183,72 @@ fun VerificationScreen(
                 strings = strings,
             )
 
-            if (!profile.driverApproved) {
+            // All-tiers-off or driver's own tier disabled banner
+            if (enabledKinds.isEmpty() || !features.isKindEnabled(profile.vehicleKindEnum)) {
+                Surface(
+                    shape = RoundedCornerShape(FahrRadius.control),
+                    color = extras.signFill.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, extras.signFill),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("verification_tier_disabled_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (enabledKinds.isEmpty()) strings.noActiveTiersTitle else strings.driverTierDisabledTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            )
+                            Text(
+                                text = if (enabledKinds.isEmpty()) strings.noActiveTiersBody else strings.driverTierDisabledBody,
+                                style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // H3 locked approved fields notice OR dispatch-locked notice
+            if (isApproved) {
+                Surface(
+                    shape = RoundedCornerShape(FahrRadius.control),
+                    color = extras.secondaryContainer,
+                    border = extras.depthBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("verification_approved_locked_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = strings.approvedFieldsLockedNote,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                        )
+                    }
+                }
+            } else {
                 Surface(
                     shape = RoundedCornerShape(FahrRadius.control),
                     color = extras.secondaryContainer,
@@ -235,6 +307,7 @@ fun VerificationScreen(
                         onValueChange = { fullName = it; formError = null },
                         label = { Text(strings.fieldFullName) },
                         leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -246,44 +319,58 @@ fun VerificationScreen(
                         onValueChange = { phone = it; formError = null },
                         label = { Text(strings.fieldPhone) },
                         leadingIcon = { Icon(Icons.Outlined.Phone, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("verify_phone_input"),
                     )
 
-                    // Fleet Tier Chips (filtered by enabled feature flags)
+                    // Fleet Tier Chips (filtered by enabled feature flags; read-only while approved)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = strings.fieldVehicleKind,
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            enabledKinds.forEach { kind ->
-                                val selected = vehicleKind == kind.wireValue
-                                val label = when (kind) {
-                                    VehicleKind.TAXI -> strings.vehicleTaxi
-                                    VehicleKind.FAHR -> strings.vehicleFahr
-                                    VehicleKind.GREEN -> strings.vehicleGreen
-                                    VehicleKind.XL -> strings.vehicleXl
+                        val tierChoices = if (isApproved) {
+                            listOf(profile.vehicleKindEnum)
+                        } else {
+                            enabledKinds
+                        }
+                        if (tierChoices.isEmpty()) {
+                            Text(
+                                text = strings.tierDisabledFallback,
+                                style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                tierChoices.forEach { kind ->
+                                    val selected = vehicleKind == kind.wireValue
+                                    val label = when (kind) {
+                                        VehicleKind.TAXI -> strings.vehicleTaxi
+                                        VehicleKind.FAHR -> strings.vehicleFahr
+                                        VehicleKind.GREEN -> strings.vehicleGreen
+                                        VehicleKind.XL -> strings.vehicleXl
+                                    }
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { if (!isApproved) vehicleKind = kind.wireValue },
+                                        enabled = !isApproved,
+                                        label = { Text(label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = extras.signFill,
+                                            selectedLabelColor = extras.signInk,
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("verify_tier_${kind.wireValue}"),
+                                    )
                                 }
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { vehicleKind = kind.wireValue },
-                                    label = { Text(label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = extras.signFill,
-                                        selectedLabelColor = extras.signInk,
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("verify_tier_${kind.wireValue}"),
-                                )
                             }
                         }
                     }
@@ -293,6 +380,7 @@ fun VerificationScreen(
                         onValueChange = { car = it; formError = null },
                         label = { Text(strings.fieldCar) },
                         leadingIcon = { Icon(Icons.Outlined.DirectionsCar, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -303,6 +391,7 @@ fun VerificationScreen(
                         value = plate,
                         onValueChange = { plate = it.uppercase(); formError = null },
                         label = { Text(strings.fieldPlate) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -314,6 +403,7 @@ fun VerificationScreen(
                         onValueChange = { homeBase = it; formError = null },
                         label = { Text(strings.fieldHomeBase) },
                         leadingIcon = { Icon(Icons.Outlined.LocationOn, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -325,6 +415,7 @@ fun VerificationScreen(
                         onValueChange = { pScheinNumber = it; formError = null },
                         label = { Text(strings.fieldPScheinNumber) },
                         leadingIcon = { Icon(Icons.Outlined.Badge, contentDescription = null) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -335,6 +426,7 @@ fun VerificationScreen(
                         value = pScheinExpiry,
                         onValueChange = { pScheinExpiry = it; formError = null },
                         label = { Text(strings.fieldPScheinExpiry) },
+                        enabled = !isApproved,
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -349,6 +441,7 @@ fun VerificationScreen(
                             value = concessionNumber,
                             onValueChange = { concessionNumber = it; formError = null },
                             label = { Text(strings.fieldConcessionNumber) },
+                            enabled = !isApproved,
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
@@ -358,6 +451,7 @@ fun VerificationScreen(
                             value = ordnungsnummer,
                             onValueChange = { ordnungsnummer = it; formError = null },
                             label = { Text(strings.fieldOrdnungsnummer) },
+                            enabled = !isApproved,
                             singleLine = true,
                             modifier = Modifier
                                 .weight(1f)
@@ -390,7 +484,7 @@ fun VerificationScreen(
                                 )
                             }
                         },
-                        enabled = !isSubmitting,
+                        enabled = !isSubmitting && !isApproved,
                         shape = RoundedCornerShape(FahrRadius.control),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = extras.signFill,
@@ -408,13 +502,17 @@ fun VerificationScreen(
                                 strokeWidth = 2.5.dp,
                             )
                         } else {
-                            Icon(Icons.Outlined.Shield, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(
+                                imageVector = if (isApproved) Icons.Outlined.Lock else Icons.Outlined.Shield,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (status == ApprovalStatus.REJECTED || status == ApprovalStatus.PENDING) {
-                                    strings.resubmitVerification
-                                } else {
-                                    strings.submitVerification
+                                text = when {
+                                    isApproved -> strings.statusApprovedTitle
+                                    status == ApprovalStatus.REJECTED || status == ApprovalStatus.PENDING -> strings.resubmitVerification
+                                    else -> strings.submitVerification
                                 },
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             )

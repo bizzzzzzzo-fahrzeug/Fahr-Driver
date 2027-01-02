@@ -86,6 +86,9 @@ fun DispatchScreen(
     driverBearing: Float,
     hasLocationPermission: Boolean,
     nearbyRides: List<Ride>,
+    showAllAreas: Boolean,
+    within8KmCount: Int,
+    outside8KmCount: Int,
     pinnedCoords: Map<String, PinnedCoordinate>,
     selectedRideId: String?,
     activeRide: Ride?,
@@ -99,6 +102,7 @@ fun DispatchScreen(
     onRequestLocationPermission: () -> Unit,
     onToggleOnline: (Boolean) -> Unit,
     onToggleReturningToBase: (Boolean) -> Unit,
+    onToggleShowAllAreas: (Boolean) -> Unit,
     onSelectRide: (String) -> Unit,
     onRecenter: () -> Unit,
     onAcceptRide: (Ride) -> Unit,
@@ -106,9 +110,15 @@ fun DispatchScreen(
     onMarkOnboard: (Ride) -> Unit,
     onCompleteTrip: (Ride) -> Unit,
     onOpenChat: () -> Unit,
+    onCancelRide: () -> Unit,
 ) {
     val extras = LocalFahrExtras.current
     val hasMapboxToken = remember { isMapboxTokenConfigured() }
+    val noActiveTiers = remember(features) { features.enabledVehicleKinds().isEmpty() }
+    val ownTierDisabled = remember(features, profile.vehicleKind) {
+        !noActiveTiers && !features.isKindEnabled(profile.vehicleKindEnum)
+    }
+    val canGoOnline = !noActiveTiers && !ownTierDisabled
     val selectedRide = remember(nearbyRides, selectedRideId) {
         nearbyRides.firstOrNull { it.id == selectedRideId } ?: nearbyRides.firstOrNull()
     }
@@ -212,8 +222,12 @@ fun DispatchScreen(
                         )
                         Switch(
                             checked = profile.online || activeRide != null,
-                            onCheckedChange = { if (activeRide == null && !isActionInFlight) onToggleOnline(it) },
-                            enabled = !isActionInFlight && activeRide == null,
+                            onCheckedChange = { desired ->
+                                if (activeRide == null && !isActionInFlight) {
+                                    onToggleOnline(desired)
+                                }
+                            },
+                            enabled = !isActionInFlight && activeRide == null && (canGoOnline || profile.online),
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = extras.signInk,
                                 checkedTrackColor = extras.signFill,
@@ -288,6 +302,79 @@ fun DispatchScreen(
                                 modifier = Modifier.testTag("returning_to_base_switch"),
                             )
                         }
+                    }
+                }
+            }
+
+            // 8 km radius filter toggle when online with matching requests outside 8 km (or showing all)
+            AnimatedVisibility(visible = profile.online && activeRide == null && (outside8KmCount > 0 || showAllAreas)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        onClick = { onToggleShowAllAreas(false) },
+                        shape = CircleShape,
+                        color = if (!showAllAreas) extras.signFill else extras.cardContainer.copy(alpha = 0.94f),
+                        border = if (!showAllAreas) BorderStroke(1.dp, extras.signInk) else extras.depthBorder,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.testTag("radius_filter_8km_button"),
+                    ) {
+                        Text(
+                            text = "${strings.withinRadiusLabel} ($within8KmCount)",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = if (!showAllAreas) extras.signInk else MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = { onToggleShowAllAreas(true) },
+                        shape = CircleShape,
+                        color = if (showAllAreas) extras.signFill else extras.cardContainer.copy(alpha = 0.94f),
+                        border = if (showAllAreas) BorderStroke(1.dp, extras.signInk) else extras.depthBorder,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.testTag("radius_filter_all_button"),
+                    ) {
+                        Text(
+                            text = strings.showAllAreasLabel(outside8KmCount),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = if (showAllAreas) extras.signInk else MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+
+            // No active fleet tiers / own tier off banner
+            AnimatedVisibility(visible = noActiveTiers || ownTierDisabled) {
+                Surface(
+                    shape = RoundedCornerShape(FahrRadius.control),
+                    color = extras.signFill.copy(alpha = 0.96f),
+                    border = BorderStroke(1.dp, extras.signInk),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dispatch_no_active_tiers_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = if (noActiveTiers) strings.noActiveTiersTitle else strings.driverTierDisabledTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = extras.signInk,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                        Text(
+                            text = if (noActiveTiers) strings.noActiveTiersBody else strings.driverTierDisabledBody,
+                            style = MaterialTheme.typography.bodySmall.copy(color = extras.signInk.copy(alpha = 0.85f)),
+                        )
                     }
                 }
             }
@@ -400,17 +487,24 @@ fun DispatchScreen(
                         onMarkOnboard = { onMarkOnboard(activeRide) },
                         onCompleteTrip = { onCompleteTrip(activeRide) },
                         onOpenChat = onOpenChat,
+                        onCancelRide = onCancelRide,
                     )
                 }
                 !profile.online -> {
                     OfflineStatusSheet(
                         strings = strings,
                         isBusy = isActionInFlight,
+                        canGoOnline = canGoOnline,
+                        disabledLabel = if (noActiveTiers) strings.noActiveTiersTitle else strings.driverTierDisabledTitle,
                         onGoOnline = { onToggleOnline(true) },
                     )
                 }
                 nearbyRides.isEmpty() -> {
-                    WaitingForRidesSheet(strings = strings)
+                    WaitingForRidesSheet(
+                        strings = strings,
+                        outside8KmCount = if (!showAllAreas) outside8KmCount else 0,
+                        onViewAllAreas = { onToggleShowAllAreas(true) },
+                    )
                 }
                 else -> {
                     NearbyRidesSheet(
@@ -487,6 +581,8 @@ private fun LegendDot(color: Color, label: String) {
 private fun OfflineStatusSheet(
     strings: FahrStrings,
     isBusy: Boolean,
+    canGoOnline: Boolean,
+    disabledLabel: String,
     onGoOnline: () -> Unit,
 ) {
     val extras = LocalFahrExtras.current
@@ -521,14 +617,14 @@ private fun OfflineStatusSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(strings.offlineBannerTitle, style = MaterialTheme.typography.titleLarge)
                     Text(
-                        strings.offlineBannerBody,
+                        if (canGoOnline) strings.offlineBannerBody else disabledLabel,
                         style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
                     )
                 }
             }
             Button(
                 onClick = onGoOnline,
-                enabled = !isBusy,
+                enabled = !isBusy && canGoOnline,
                 shape = RoundedCornerShape(FahrRadius.control),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = extras.signFill,
@@ -543,7 +639,7 @@ private fun OfflineStatusSheet(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), color = extras.signInk, strokeWidth = 2.dp)
                 } else {
                     Text(
-                        strings.goOnline,
+                        if (canGoOnline) strings.goOnline else disabledLabel,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     )
                 }
@@ -553,7 +649,11 @@ private fun OfflineStatusSheet(
 }
 
 @Composable
-private fun WaitingForRidesSheet(strings: FahrStrings) {
+private fun WaitingForRidesSheet(
+    strings: FahrStrings,
+    outside8KmCount: Int,
+    onViewAllAreas: () -> Unit,
+) {
     val extras = LocalFahrExtras.current
     Surface(
         shape = RoundedCornerShape(topStart = FahrRadius.hero, topEnd = FahrRadius.hero),
@@ -562,22 +662,42 @@ private fun WaitingForRidesSheet(strings: FahrStrings) {
         shadowElevation = 10.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(FahrSpace.margin),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CircularProgressIndicator(
-                color = extras.approachRoute,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(28.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(strings.waitingForRides, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    strings.waitingForRidesBody,
-                    style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                CircularProgressIndicator(
+                    color = extras.approachRoute,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(28.dp),
                 )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(strings.waitingForRides, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (outside8KmCount > 0) strings.outsideRadiusHint(outside8KmCount) else strings.waitingForRidesBody,
+                        style = MaterialTheme.typography.bodySmall.copy(color = extras.mutedForeground),
+                    )
+                }
+            }
+            if (outside8KmCount > 0) {
+                OutlinedButton(
+                    onClick = onViewAllAreas,
+                    shape = RoundedCornerShape(FahrRadius.control),
+                    border = extras.depthBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("view_all_areas_button"),
+                ) {
+                    Text(
+                        strings.viewAllAreasButton,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    )
+                }
             }
         }
     }
@@ -798,6 +918,7 @@ private fun ActiveRideSheet(
     onMarkOnboard: () -> Unit,
     onCompleteTrip: () -> Unit,
     onOpenChat: () -> Unit,
+    onCancelRide: () -> Unit,
 ) {
     val extras = LocalFahrExtras.current
     val isOnboard = ride.statusEnum == RideStatus.ONBOARD
@@ -923,6 +1044,27 @@ private fun ActiveRideSheet(
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         )
                     }
+                }
+            }
+
+            if (!isOnboard) {
+                OutlinedButton(
+                    onClick = onCancelRide,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(FahrRadius.control),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_cancel_ride_sheet_button"),
+                ) {
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = strings.cancelRideButton,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    )
                 }
             }
         }

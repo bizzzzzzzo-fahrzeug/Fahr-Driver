@@ -54,13 +54,26 @@ enum class TariffMode(val wireValue: String) {
     }
 }
 
+enum class DriverCancelReason(val wireValue: String) {
+    NO_SHOW("no_show"),
+    VEHICLE_ISSUE("vehicle_issue"),
+    UNREACHABLE("unreachable"),
+    SAFETY("safety"),
+    OTHER("other");
+
+    companion object {
+        fun fromWire(raw: String?): DriverCancelReason =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: OTHER
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class AppFeatures(
-    val taxiEnabled: Boolean = true,
-    val mietwagenEnabled: Boolean = true,
-    val greenEnabled: Boolean = true,
-    val xlEnabled: Boolean = true,
+    val taxiEnabled: Boolean = false,
+    val mietwagenEnabled: Boolean = false,
+    val greenEnabled: Boolean = false,
+    val xlEnabled: Boolean = false,
     val rueckkehrpflichtEnabled: Boolean = true,
     val mindestentgeltEnabled: Boolean = false,
     val mindestentgeltCents: Long = 0L,
@@ -73,17 +86,24 @@ data class AppFeatures(
         if (mietwagenEnabled) list.add(VehicleKind.FAHR)
         if (greenEnabled) list.add(VehicleKind.GREEN)
         if (xlEnabled) list.add(VehicleKind.XL)
-        return if (list.isEmpty()) listOf(VehicleKind.TAXI) else list
+        return list
+    }
+
+    fun isKindEnabled(kind: VehicleKind): Boolean = when (kind) {
+        VehicleKind.TAXI -> taxiEnabled
+        VehicleKind.FAHR -> mietwagenEnabled
+        VehicleKind.GREEN -> greenEnabled
+        VehicleKind.XL -> xlEnabled
     }
 
     companion object {
         fun fromSnapshot(doc: DocumentSnapshot): AppFeatures {
             if (!doc.exists()) return AppFeatures()
             return AppFeatures(
-                taxiEnabled = doc.getBoolean("taxiEnabled") ?: true,
-                mietwagenEnabled = doc.getBoolean("mietwagenEnabled") ?: true,
-                greenEnabled = doc.getBoolean("greenEnabled") ?: true,
-                xlEnabled = doc.getBoolean("xlEnabled") ?: true,
+                taxiEnabled = doc.getBoolean("taxiEnabled") ?: false,
+                mietwagenEnabled = doc.getBoolean("mietwagenEnabled") ?: false,
+                greenEnabled = doc.getBoolean("greenEnabled") ?: false,
+                xlEnabled = doc.getBoolean("xlEnabled") ?: false,
                 rueckkehrpflichtEnabled = doc.getBoolean("rueckkehrpflichtEnabled") ?: true,
                 mindestentgeltEnabled = doc.getBoolean("mindestentgeltEnabled") ?: false,
                 mindestentgeltCents = doc.safeLong("mindestentgeltCents"),
@@ -120,6 +140,9 @@ data class DriverProfile(
     val driverLat: Double? = null,
     val driverLng: Double? = null,
     val driverSeenAt: Timestamp? = null,
+    val accountStatus: String = "active",
+    val purgeAfter: Timestamp? = null,
+    val preferredLang: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -130,7 +153,12 @@ data class DriverProfile(
         get() = VehicleKind.fromWire(vehicleKind)
 
     val isMietwagen: Boolean
-        get() = vehicleKindEnum == VehicleKind.FAHR
+        get() = vehicleKindEnum == VehicleKind.FAHR ||
+            vehicleKindEnum == VehicleKind.GREEN ||
+            vehicleKindEnum == VehicleKind.XL
+
+    val isPendingDeletion: Boolean
+        get() = accountStatus.equals("pending_deletion", ignoreCase = true)
 
     companion object {
         fun fromSnapshot(doc: DocumentSnapshot): DriverProfile? {
@@ -159,6 +187,9 @@ data class DriverProfile(
                 driverLat = doc.safeDoubleOrNull("driverLat"),
                 driverLng = doc.safeDoubleOrNull("driverLng"),
                 driverSeenAt = doc.safeTimestamp("driverSeenAt"),
+                accountStatus = doc.getString("accountStatus")?.ifBlank { "active" } ?: "active",
+                purgeAfter = doc.safeTimestamp("purgeAfter"),
+                preferredLang = doc.getString("preferredLang") ?: "",
                 createdAt = doc.safeTimestamp("createdAt"),
                 updatedAt = doc.safeTimestamp("updatedAt")
             )
@@ -176,7 +207,7 @@ data class Ride(
     val driverName: String = "",
     val driverCar: String = "",
     val driverPlate: String = "",
-    val driverRating: String = "4,95", // MUST be String, never number
+    val driverRating: String = "", // Server-only field; never written by client
     val driverLat: Double? = null,
     val driverLng: Double? = null,
     val status: String = RideStatus.REQUESTED.wireValue,
@@ -219,12 +250,12 @@ data class Ride(
             } else {
                 emptyList()
             }
-            // Safe String read for driverRating even if legacy doc stored a number
+            // Safe String read for server-managed driverRating even if legacy doc stored a number
             val rawRating = doc.get("driverRating")
             val driverRatingStr = when (rawRating) {
-                is String -> rawRating.ifBlank { "4,95" }
+                is String -> rawRating
                 is Number -> String.format(java.util.Locale.GERMAN, "%.2f", rawRating.toDouble())
-                else -> "4,95"
+                else -> ""
             }
             return Ride(
                 id = doc.id,

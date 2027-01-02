@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.core.AppLanguage
 import com.example.core.GeoPoint
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
@@ -11,6 +12,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -22,8 +24,15 @@ import java.util.Locale
 
 class RideAlreadyTakenException : Exception("Ride already assigned or unavailable")
 
-class FahrRepository(private val db: FirebaseFirestore) {
+class FahrRepository(
+    private val db: FirebaseFirestore,
+    private val functions: FirebaseFunctions = FirebaseFunctions.getInstance(FUNCTIONS_REGION)
+) {
     private val auth = Firebase.auth
+
+    companion object {
+        const val FUNCTIONS_REGION = "europe-west1"
+    }
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -79,7 +88,7 @@ class FahrRepository(private val db: FirebaseFirestore) {
             val snap = ref.get().await()
             if (!snap.exists()) {
                 val initial = hashMapOf<String, Any>(
-                    "fullName" to displayName.trim().ifBlank { "Fahr Partner" },
+                    "fullName" to displayName.trim().ifBlank { "Fahr Partner" }.take(80),
                     "email" to email.trim(),
                     "car" to "",
                     "plate" to "",
@@ -88,6 +97,7 @@ class FahrRepository(private val db: FirebaseFirestore) {
                     "driverApprovalStatus" to ApprovalStatus.NONE.wireValue,
                     "online" to false,
                     "returningToBase" to false,
+                    "preferredLang" to AppLanguage.DE.code,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -103,6 +113,88 @@ class FahrRepository(private val db: FirebaseFirestore) {
     }
 
     /**
+     * Sync user's preferred language ("de" | "en") to users/{uid}.preferredLang.
+     */
+    suspend fun updatePreferredLanguage(language: AppLanguage): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid"
+        return try {
+            db.document(path).update(
+                mapOf(
+                    "preferredLang" to language.code,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Two-stage deletion callable (App Check enforced on backend).
+     */
+    suspend fun requestAccountDeletion(): Result<Unit> = try {
+        requireUserId()
+        functions
+            .getHttpsCallable("requestAccountDeletion")
+            .call()
+            .await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * Restore a pending-deletion account via callable in europe-west1.
+     */
+    suspend fun restoreAccount(): Result<Unit> = try {
+        requireUserId()
+        functions
+            .getHttpsCallable("restoreAccount")
+            .call()
+            .await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * Driver-side pre-boarding cancellation via callable in europe-west1.
+     * Never writes cancelledByRole or cancelReason directly from the client.
+     */
+    suspend fun cancelRideByDriver(
+        rideId: String,
+        reason: DriverCancelReason
+    ): Result<Unit> = try {
+        requireUserId()
+        val data = hashMapOf(
+            "rideId" to rideId,
+            "reason" to reason.wireValue
+        )
+        functions
+            .getHttpsCallable("cancelRideByDriver")
+            .call(data)
+            .await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
      * Exact verification update allowlist (never touches driverApproved, approvalNote, approvalReviewedAt).
      */
     suspend fun submitVerification(
@@ -115,8 +207,12 @@ class FahrRepository(private val db: FirebaseFirestore) {
         pScheinNumber: String,
         pScheinExpiry: String,
         concessionNumber: String,
-        ordnungsnummer: String
+        ordnungsnummer: String,
+        driverApproved: Boolean = false
     ): Result<Unit> {
+        if (driverApproved) {
+            return Result.failure(IllegalStateException("Approved driver fields are locked until an admin revokes approval."))
+        }
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
@@ -125,16 +221,16 @@ class FahrRepository(private val db: FirebaseFirestore) {
         val path = "users/$uid"
         return try {
             val payload = hashMapOf<String, Any>(
-                "fullName" to fullName.trim(),
-                "phone" to phone.trim(),
-                "car" to car.trim(),
-                "plate" to plate.trim().uppercase(Locale.ROOT),
+                "fullName" to fullName.trim().take(80),
+                "phone" to phone.trim().take(40),
+                "car" to car.trim().take(80),
+                "plate" to plate.trim().uppercase(Locale.ROOT).take(24),
                 "vehicleKind" to VehicleKind.fromWire(vehicleKind).wireValue,
-                "homeBase" to homeBase.trim(),
-                "pScheinNumber" to pScheinNumber.trim(),
-                "pScheinExpiry" to pScheinExpiry.trim(),
-                "concessionNumber" to concessionNumber.trim(),
-                "ordnungsnummer" to ordnungsnummer.trim(),
+                "homeBase" to homeBase.trim().take(140),
+                "pScheinNumber" to pScheinNumber.trim().take(64),
+                "pScheinExpiry" to pScheinExpiry.trim().take(32),
+                "concessionNumber" to concessionNumber.trim().take(64),
+                "ordnungsnummer" to ordnungsnummer.trim().take(32),
                 "driverApprovalStatus" to ApprovalStatus.PENDING.wireValue,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -197,7 +293,8 @@ class FahrRepository(private val db: FirebaseFirestore) {
         homeBase: String,
         homeBaseLat: Double?,
         homeBaseLng: Double?,
-        ordnungsnummer: String
+        ordnungsnummer: String,
+        driverApproved: Boolean = false
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -207,15 +304,17 @@ class FahrRepository(private val db: FirebaseFirestore) {
         val path = "users/$uid"
         return try {
             val payload = mutableMapOf<String, Any>(
-                "fullName" to fullName.trim(),
-                "phone" to phone.trim(),
-                "car" to car.trim(),
-                "plate" to plate.trim().uppercase(Locale.ROOT),
-                "vehicleKind" to VehicleKind.fromWire(vehicleKind).wireValue,
-                "homeBase" to homeBase.trim(),
-                "ordnungsnummer" to ordnungsnummer.trim(),
+                "fullName" to fullName.trim().take(80),
+                "phone" to phone.trim().take(40),
+                "homeBase" to homeBase.trim().take(140),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (!driverApproved) {
+                payload["car"] = car.trim().take(80)
+                payload["plate"] = plate.trim().uppercase(Locale.ROOT).take(24)
+                payload["vehicleKind"] = VehicleKind.fromWire(vehicleKind).wireValue
+                payload["ordnungsnummer"] = ordnungsnummer.trim().take(32)
+            }
             if (homeBaseLat != null && homeBaseLng != null) {
                 payload["homeBaseLat"] = homeBaseLat
                 payload["homeBaseLng"] = homeBaseLng
@@ -287,18 +386,19 @@ class FahrRepository(private val db: FirebaseFirestore) {
 
     /**
      * Accept ride inside a Firestore transaction with exact field allowlist.
-     * Note: driverRating MUST be a String (e.g., "4,95"), NOT a number.
+     * H5: driverRating is server-only and MUST NEVER be written by the client.
+     * Verifies driverApproved == true, online == true, and ride.kind == profile.vehicleKind.
      */
     suspend fun acceptRide(
         rideId: String,
         driver: DriverProfile,
-        driverLocation: GeoPoint,
-        driverRating: String = "4,95"
+        driverLocation: GeoPoint
     ): Result<Unit> {
         val path = "rides/$rideId"
         return try {
             val uid = requireUserId()
             require(driver.driverApproved) { "Driver must be approved to accept rides." }
+            require(driver.online) { "Driver must be online to accept rides." }
             val rideRef = db.collection("rides").document(rideId)
 
             db.runTransaction { tx ->
@@ -309,20 +409,23 @@ class FahrRepository(private val db: FirebaseFirestore) {
                 val currentStatus = snap.getString("status")
                 val currentDriverId = snap.getString("driverId")
                 val riderId = snap.getString("riderId")
+                val rideKind = VehicleKind.fromWire(snap.getString("kind"))
                 if (currentStatus != RideStatus.REQUESTED.wireValue ||
                     currentDriverId != null ||
                     riderId == uid
                 ) {
                     throw RideAlreadyTakenException()
                 }
+                if (rideKind != driver.vehicleKindEnum) {
+                    throw IllegalStateException("Ride tier does not match driver vehicle tier.")
+                }
 
                 val update = hashMapOf<String, Any>(
                     "status" to RideStatus.ACCEPTED.wireValue,
                     "driverId" to uid,
-                    "driverName" to driver.fullName.ifBlank { "Fahr Partner" },
-                    "driverCar" to driver.car,
-                    "driverPlate" to driver.plate.uppercase(Locale.ROOT),
-                    "driverRating" to driverRating, // String strictly
+                    "driverName" to driver.fullName.take(80),
+                    "driverCar" to driver.car.take(80),
+                    "driverPlate" to driver.plate.take(24),
                     "driverLat" to driverLocation.lat,
                     "driverLng" to driverLocation.lng,
                     "acceptedAt" to FieldValue.serverTimestamp(),
@@ -467,7 +570,7 @@ class FahrRepository(private val db: FirebaseFirestore) {
             val payload = hashMapOf<String, Any>(
                 "senderId" to uid,
                 "senderRole" to "driver",
-                "senderName" to senderName.trim().ifBlank { "Fahrer" },
+                "senderName" to senderName.trim().ifBlank { "Fahrer" }.take(80),
                 "text" to trimmed,
                 "createdAt" to FieldValue.serverTimestamp()
             )

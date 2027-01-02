@@ -22,7 +22,16 @@ class MapboxDirectionsClient(
         .readTimeout(6, TimeUnit.SECONDS)
         .build()
 ) {
-    private val cache = mutableMapOf<String, RouteResult>()
+    private val cache: MutableMap<String, RouteResult> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, RouteResult>(MAX_CACHE_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RouteResult>?): Boolean =
+                size > MAX_CACHE_ENTRIES
+        }
+    )
+
+    companion object {
+        private const val MAX_CACHE_ENTRIES = 64
+    }
 
     fun hasValidMapboxToken(): Boolean {
         val token = BuildConfig.MAPBOX_PUBLIC_TOKEN.trim()

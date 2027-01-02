@@ -101,7 +101,13 @@ object TariffCatalog {
     )
 
     fun forCity(cityId: String): CityTariff {
-        val normalized = cityId.trim().lowercase(Locale.ROOT)
+        val normalized = cityId.trim()
+            .lowercase(Locale.ROOT)
+            .replace("ä", "ae")
+            .replace("ö", "oe")
+            .replace("ü", "ue")
+            .replace("ß", "ss")
+            .replace(Regex("[\\s_-]+"), "")
         return all[normalized] ?: all.getValue("moenchengladbach")
     }
 

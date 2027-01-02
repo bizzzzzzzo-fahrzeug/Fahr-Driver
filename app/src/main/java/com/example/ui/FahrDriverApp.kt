@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,14 +54,19 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.core.AppLanguage
+import com.example.core.DeepLinkEvent
+import com.example.core.DeepLinkType
+import com.example.core.FahrNotificationChannels
 import com.example.core.LanguageStore
 import com.example.core.LocationTracker
 import com.example.core.MapboxDirectionsClient
 import com.example.core.stringsFor
 import com.example.data.FahrRepository
+import com.example.ui.account.PendingDeletionScreen
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performSignOut
 import com.example.ui.dispatch.DispatchScreen
+import com.example.ui.dispatch.DriverCancelRideSheet
 import com.example.ui.dispatch.RideChatSheet
 import com.example.ui.earnings.EarningsScreen
 import com.example.ui.profile.ProfileTariffScreen
@@ -77,7 +85,10 @@ enum class DriverTab {
 }
 
 @Composable
-fun FahrDriverApp() {
+fun FahrDriverApp(
+    deepLinkEvent: DeepLinkEvent? = null,
+    onDeepLinkConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val languageStore = remember(context) { LanguageStore(context.applicationContext) }
@@ -93,6 +104,7 @@ fun FahrDriverApp() {
 
     val onLanguageChange: (AppLanguage) -> Unit = { newLang ->
         scope.launch { languageStore.setLanguage(newLang) }
+        FahrNotificationChannels.ensureAll(context.applicationContext, newLang)
     }
 
     if (currentUser == null) {
@@ -115,6 +127,8 @@ fun FahrDriverApp() {
                 factory = viewModelFactory {
                     initializer {
                         FahrDriverViewModel(
+                            appContext = context.applicationContext,
+                            db = db,
                             uid = user.uid,
                             displayName = user.displayName ?: "",
                             email = user.email ?: "",
@@ -129,7 +143,12 @@ fun FahrDriverApp() {
             AuthenticatedDriverShell(
                 viewModel = viewModel,
                 language = language,
-                onLanguageChange = onLanguageChange
+                deepLinkEvent = deepLinkEvent,
+                onDeepLinkConsumed = onDeepLinkConsumed,
+                onLanguageChange = { newLang ->
+                    onLanguageChange(newLang)
+                    viewModel.syncPreferredLanguage(newLang)
+                }
             )
         }
     }
@@ -139,6 +158,8 @@ fun FahrDriverApp() {
 private fun AuthenticatedDriverShell(
     viewModel: FahrDriverViewModel,
     language: AppLanguage,
+    deepLinkEvent: DeepLinkEvent?,
+    onDeepLinkConsumed: () -> Unit,
     onLanguageChange: (AppLanguage) -> Unit
 ) {
     val context = LocalContext.current
@@ -149,7 +170,9 @@ private fun AuthenticatedDriverShell(
 
     var selectedTab by rememberSaveable { mutableStateOf(DriverTab.DISPATCH) }
     var showChatSheet by rememberSaveable { mutableStateOf(false) }
+    var showCancelRideSheet by rememberSaveable { mutableStateOf(false) }
     var showVerificationOverride by rememberSaveable { mutableStateOf(false) }
+    var requestedNotifPermission by rememberSaveable { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -159,17 +182,59 @@ private fun AuthenticatedDriverShell(
         viewModel.onLocationPermissionResult(granted)
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.syncFcmToken()
+        }
+    }
+
+    // Lazy post-login POST_NOTIFICATIONS request on Android 13+ (API 33+)
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !requestedNotifPermission) {
+            requestedNotifPermission = true
+            val alreadyGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (alreadyGranted) {
+                viewModel.syncFcmToken()
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    // Deep-link routing from FCM notifications
+    LaunchedEffect(deepLinkEvent?.nonce, state.activeRide?.id) {
+        val event = deepLinkEvent ?: return@LaunchedEffect
+        when (event.type) {
+            DeepLinkType.RIDE -> {
+                showVerificationOverride = false
+                selectedTab = DriverTab.DISPATCH
+                onDeepLinkConsumed()
+            }
+            DeepLinkType.CHAT -> {
+                showVerificationOverride = false
+                selectedTab = DriverTab.DISPATCH
+                if (state.activeRide != null) {
+                    showChatSheet = true
+                    onDeepLinkConsumed()
+                }
+            }
+            DeepLinkType.ACCOUNT -> {
+                showVerificationOverride = false
+                selectedTab = DriverTab.PROFILE
+                onDeepLinkConsumed()
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.events.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
-    }
-
-    // Back handler for sub-screens / secondary tabs
-    if (showVerificationOverride) {
-        BackHandler { showVerificationOverride = false }
-    } else if (selectedTab != DriverTab.DISPATCH) {
-        BackHandler { selectedTab = DriverTab.DISPATCH }
     }
 
     val extras = LocalFahrExtras.current
@@ -181,6 +246,36 @@ private fun AuthenticatedDriverShell(
             CircularProgressIndicator(color = extras.signFill)
         }
         return
+    }
+
+    if (profile.isPendingDeletion) {
+        Scaffold(snackbarHost = { SnackbarHost(snackbarHostState) }) { padding ->
+            Box(modifier = Modifier.fillMaxSize().padding(padding)) {
+                PendingDeletionScreen(
+                    profile = profile,
+                    language = language,
+                    strings = strings,
+                    isBusy = state.isActionInFlight,
+                    onLanguageChange = onLanguageChange,
+                    onRestoreAccount = { viewModel.restoreAccount() },
+                    onSignOut = {
+                        performSignOut(
+                            credentialManager = CredentialManager.create(context),
+                            scope = scope,
+                            beforeSignOut = { viewModel.goOfflineBeforeSignOut() }
+                        )
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    // Back handler for sub-screens / secondary tabs
+    if (showVerificationOverride) {
+        BackHandler { showVerificationOverride = false }
+    } else if (selectedTab != DriverTab.DISPATCH) {
+        BackHandler { selectedTab = DriverTab.DISPATCH }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -300,6 +395,9 @@ private fun AuthenticatedDriverShell(
                                 driverBearing = state.driverBearing,
                                 hasLocationPermission = state.hasLocationPermission,
                                 nearbyRides = state.nearbyRides,
+                                showAllAreas = state.showAllAreas,
+                                within8KmCount = state.within8KmCount,
+                                outside8KmCount = state.outside8KmCount,
                                 pinnedCoords = state.pinnedCoords,
                                 selectedRideId = state.selectedRideId,
                                 activeRide = state.activeRide,
@@ -320,13 +418,15 @@ private fun AuthenticatedDriverShell(
                                 },
                                 onToggleOnline = { viewModel.setOnline(it) },
                                 onToggleReturningToBase = { viewModel.setReturningToBase(it) },
+                                onToggleShowAllAreas = { viewModel.setShowAllAreas(it) },
                                 onSelectRide = { viewModel.selectRide(it) },
                                 onRecenter = { viewModel.recenterMap() },
                                 onAcceptRide = { viewModel.acceptRide(it) },
                                 onDeclineRide = { viewModel.declineRide(it) },
                                 onMarkOnboard = { viewModel.markPassengerOnboard(it) },
                                 onCompleteTrip = { viewModel.completeTrip(it) },
-                                onOpenChat = { showChatSheet = true }
+                                onOpenChat = { showChatSheet = true },
+                                onCancelRide = { showCancelRideSheet = true }
                             )
                         }
                         selectedTab == DriverTab.EARNINGS -> {
@@ -355,6 +455,9 @@ private fun AuthenticatedDriverShell(
                                         scope = scope,
                                         beforeSignOut = { viewModel.goOfflineBeforeSignOut() }
                                     )
+                                },
+                                onRequestAccountDeletion = {
+                                    viewModel.requestAccountDeletion()
                                 }
                             )
                         }
@@ -373,6 +476,19 @@ private fun AuthenticatedDriverShell(
             isSending = state.isSendingMessage,
             onSendMessage = { viewModel.sendChatMessage(it) },
             onDismiss = { showChatSheet = false }
+        )
+    }
+
+    if (showCancelRideSheet && activeRide != null) {
+        DriverCancelRideSheet(
+            strings = strings,
+            isBusy = state.isActionInFlight,
+            onConfirm = { reason ->
+                viewModel.cancelRideByDriver(activeRide, reason) {
+                    showCancelRideSheet = false
+                }
+            },
+            onDismiss = { showCancelRideSheet = false }
         )
     }
 }
